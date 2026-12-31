@@ -3,18 +3,29 @@
 #include "json_util.h"
 #include "download.h"
 #include "natives.h"
+#include "path_utils.h"
 
 #include <cjson/cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 #include <limits.h>
 #include <sys/stat.h> /*mkdir*/
 
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+#ifndef _WIN32
 extern char **environ;
+#endif
 
 /* ---------- 简单的字符串向量 ---------- */
 typedef struct {
@@ -137,10 +148,15 @@ static char *build_classpath(cJSON *version_json, const char *mc_dir,
             cJSON *artifact = cJSON_GetObjectItemCaseSensitive(downloads, "artifact");
             if (!artifact) continue;
             cJSON *path = cJSON_GetObjectItemCaseSensitive(artifact, "path");
-            if (!cJSON_IsString(path)) continue;
+            if (!cJSON_IsString(path) ||
+                !is_safe_relative_path(path->valuestring)) continue;
 
             char full[PATH_MAX];
-            snprintf(full, sizeof(full), "%s/libraries/%s", mc_dir, path->valuestring);
+            char lib_dir[PATH_MAX];
+            int length = snprintf(lib_dir, sizeof(lib_dir), "%s/libraries", mc_dir);
+            if (length < 0 || (size_t)length >= sizeof(lib_dir) ||
+                path_join_relative(full, sizeof(full), lib_dir,
+                                   path->valuestring) != 0) continue;
             sv_push(&cp, full);
         }
     }
@@ -150,13 +166,23 @@ static char *build_classpath(cJSON *version_json, const char *mc_dir,
              mc_dir, version, version);
     sv_push(&cp, client_jar);
 
-    /* 用冒号连接 */
+    /* Java uses a platform-specific separator for classpaths. */
     size_t total = 0;
     for (size_t i = 0; i < cp.len; i++) total += strlen(cp.items[i]) + 1;
     char *result = malloc(total + 1);
+    if (!result) {
+        sv_free(&cp);
+        return NULL;
+    }
     result[0] = '\0';
     for (size_t i = 0; i < cp.len; i++) {
-        if (i > 0) strcat(result, ":");
+        if (i > 0) {
+#ifdef _WIN32
+            strcat(result, ";");
+#else
+            strcat(result, ":");
+#endif
+        }
         strcat(result, cp.items[i]);
     }
 
@@ -187,7 +213,10 @@ static int download_libraries(cJSON *version_json, const char *mc_dir) {
             const char *path = json_get_string(artifact, "path");
             if (url && path) {
                 char dest[PATH_MAX];
-                snprintf(dest, sizeof(dest), "%s/%s", lib_dir, path);
+                if (path_join_relative(dest, sizeof(dest), lib_dir, path) != 0) {
+                    fprintf(stderr, "拒绝不安全的依赖库路径: %s\n", path);
+                    continue;
+                }
                 if (access(dest, F_OK) != 0) {
                     char tmp[PATH_MAX];
                     strcpy(tmp, dest);
@@ -215,7 +244,10 @@ static int download_libraries(cJSON *version_json, const char *mc_dir) {
                 const char *path = json_get_string(native_artifact, "path");
                 if (url && path) {
                     char dest[PATH_MAX];
-                    snprintf(dest, sizeof(dest), "%s/%s", lib_dir, path);
+                    if (path_join_relative(dest, sizeof(dest), lib_dir, path) != 0) {
+                        fprintf(stderr, "拒绝不安全的 Native 路径: %s\n", path);
+                        continue;
+                    }
                     if (access(dest, F_OK) != 0) {
                         char tmp[PATH_MAX];
                         strcpy(tmp, dest);
@@ -274,6 +306,7 @@ static cJSON *resolve_version(cJSON *root, const char *mc_dir) {
     const char *parent_id = json_get_string(root, "inheritsFrom");
     cJSON *result = cJSON_Duplicate(root, 1);
     if (!parent_id) return result;
+    if (!is_safe_relative_path(parent_id) || strchr(parent_id, '/')) return result;
 
     char parent_path[PATH_MAX];
     snprintf(parent_path, sizeof(parent_path),
@@ -346,7 +379,7 @@ static void download_assets(cJSON *version_json, const char *mc_dir) {
     if (!cJSON_IsObject(asset_index)) return;
     const char *url = json_get_string(asset_index, "url");
     const char *id = json_get_string(asset_index, "id");
-    if (!url || !id) return;
+    if (!url || !id || !is_safe_relative_path(id) || strchr(id, '/')) return;
 
     char indexes[PATH_MAX], index_path[PATH_MAX];
     char assets_dir[PATH_MAX];
@@ -366,7 +399,17 @@ static void download_assets(cJSON *version_json, const char *mc_dir) {
         cJSON *hash_item = cJSON_GetObjectItemCaseSensitive(object, "hash");
         if (!cJSON_IsString(hash_item)) continue;
         const char *hash = hash_item->valuestring;
-        if (strlen(hash) < 3) continue;
+        if (strlen(hash) != 40) continue;
+        bool valid_hash = true;
+        for (size_t i = 0; i < 40; i++) {
+            if (!((hash[i] >= '0' && hash[i] <= '9') ||
+                  (hash[i] >= 'a' && hash[i] <= 'f') ||
+                  (hash[i] >= 'A' && hash[i] <= 'F'))) {
+                valid_hash = false;
+                break;
+            }
+        }
+        if (!valid_hash) continue;
         char dir[PATH_MAX], dest[PATH_MAX];
         snprintf(dir, sizeof(dir), "%s/assets/objects/%c%c", mc_dir,
                  hash[0], hash[1]);
@@ -435,10 +478,14 @@ int launch_minecraft_with_memory(const char *mc_dir, const char *version,
             if (!native_artifact) continue;
 
             const char *path = json_get_string(native_artifact, "path");
-            if (!path) continue;
+            if (!path || !is_safe_relative_path(path)) continue;
 
             char jar_path[PATH_MAX];
-            snprintf(jar_path, sizeof(jar_path), "%s/libraries/%s", mc_dir, path);
+            char lib_dir[PATH_MAX];
+            int length = snprintf(lib_dir, sizeof(lib_dir), "%s/libraries", mc_dir);
+            if (length < 0 || (size_t)length >= sizeof(lib_dir) ||
+                path_join_relative(jar_path, sizeof(jar_path), lib_dir, path) != 0)
+                continue;
 
             if (access(jar_path, F_OK) == 0) {
                 extract_natives(jar_path, natives_dir);
@@ -529,6 +576,14 @@ int launch_minecraft_with_memory(const char *mc_dir, const char *version,
         printf("%s ", final_args.items[i]);
     printf("\n\n");
 
+#ifdef _WIN32
+    intptr_t process_status = _spawnvp(_P_WAIT, java_path,
+                                       (const char * const *)final_args.items);
+    if (process_status == -1) {
+        perror("启动 Java 失败");
+        process_status = 1;
+    }
+#else
     pid_t pid;
     int status;
     if (posix_spawn(&pid, java_path, NULL, NULL, final_args.items, environ) != 0) {
@@ -537,6 +592,7 @@ int launch_minecraft_with_memory(const char *mc_dir, const char *version,
     } else {
         waitpid(pid, &status, 0);
     }
+#endif
 
     /* 清理 */
     sv_free(&jvm_args);
@@ -545,7 +601,11 @@ int launch_minecraft_with_memory(const char *mc_dir, const char *version,
     free(classpath);
     cJSON_Delete(version_json);
 
+#ifdef _WIN32
+    return (int)process_status;
+#else
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+#endif
 }
 
 int launch_minecraft(const char *mc_dir, const char *version,

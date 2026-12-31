@@ -3,7 +3,12 @@
 #include <zip.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#define mkdir(path, mode) _mkdir(path)
+#else
 #include <sys/stat.h>
+#endif
 
 static int is_native(const char *name) {
     size_t len = strlen(name);
