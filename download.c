@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static size_t write_file_cb(void *ptr, size_t size, size_t nmemb, FILE *stream) {
     return fwrite(ptr, size, nmemb, stream);
@@ -25,6 +26,21 @@ int download_to_file(const char *url, const char *dest_path) {
     CURL *curl = curl_easy_init();
     if (!curl) return -1;
 
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", dest_path);
+    char *slash = strrchr(tmp, '/');
+    if (slash) {
+        *slash = '\0';
+        for (char *p = tmp + 1; *p; p++) {
+            if (*p == '/') {
+                *p = '\0';
+                mkdir(tmp, 0755);
+                *p = '/';
+            }
+        }
+        mkdir(tmp, 0755);
+    }
+
     FILE *fp = fopen(dest_path, "wb");
     if (!fp) { curl_easy_cleanup(curl); return -1; }
 
@@ -37,7 +53,11 @@ int download_to_file(const char *url, const char *dest_path) {
     CURLcode res = curl_easy_perform(curl);
     fclose(fp);
     curl_easy_cleanup(curl);
-    return (res == CURLE_OK) ? 0 : -1;
+    if (res != CURLE_OK) {
+        remove(dest_path);
+        return -1;
+    }
+    return 0;
 }
 
 int download_to_memory(const char *url, char **out, size_t *out_len) {
