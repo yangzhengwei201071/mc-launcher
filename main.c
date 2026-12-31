@@ -8,15 +8,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+#define mkdir(path, mode) _mkdir(path)
+#else
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #define DEFAULT_MANIFEST_URL "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 
 static void usage(const char *prog) {
-    fprintf(stderr,
+    fprintf(stdout,
+        "MC Launcher — 轻量、开源的 Minecraft 命令行启动器\n"
         "用法:\n"
         "  %s                         交互式终端菜单\n"
+        "  %s help                    查看新手帮助\n"
         "  %s list [游戏目录]         列出已安装版本\n"
         "  %s versions [游戏目录]     列出远程可用版本\n"
         "  %s install <版本> [选项]   下载并安装版本\n"
@@ -24,20 +34,59 @@ static void usage(const char *prog) {
         "  %s info [游戏目录]         显示启动器信息\n"
         "\n"
         "启动选项:\n"
+#ifdef _WIN32
+        "  --game-dir <目录>          游戏目录（默认 %APPDATA%/.minecraft）\n"
+#else
         "  --game-dir <目录>          游戏目录（默认 ~/.minecraft）\n"
-        "  --username <名字>          玩家名（默认 Player）\n"
+#endif
+        "  --username <名字>          离线玩家名（默认 Player）\n"
         "  --java <路径>              Java 可执行文件（默认 java）\n"
         "  --memory <大小>            最大内存，例如 2G 或 4096M\n"
         "  --help                     显示帮助\n",
-        prog, prog, prog, prog, prog, prog);
+        prog, prog, prog, prog, prog, prog, prog);
+}
+
+static void beginner_help(const char *prog) {
+    usage(prog);
+    fprintf(stdout,
+        "\n新手快速开始:\n"
+        "  1. 安装 Java（版本需符合所选 Minecraft 版本要求）。\n"
+        "  2. 查看可用版本: %s versions\n"
+        "  3. 安装游戏版本: %s install <版本>\n"
+        "  4. 离线启动:     %s launch <版本> --username Player\n"
+        "\n账号与安全:\n"
+        "  当前版本仅支持离线玩家名，不提供正版 Microsoft 账号登录。\n"
+        "  离线模式不能验证正版所有权，也不能加入要求正版验证的服务器。\n"
+        "  请勿向启动器输入或保存 Microsoft 密码、访问令牌或客户端密钥。\n"
+        "\n常用示例:\n"
+        "  %s launch 1.20.4 --username Steve --memory 4G\n"
+        "  %s list --game-dir <目录>\n",
+        prog, prog, prog, prog, prog);
+}
+
+static int is_help_command(const char *arg) {
+    if (!arg) return 0;
+    if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) return 1;
+    return (arg[0] == 'h' || arg[0] == 'H') &&
+           (arg[1] == 'e' || arg[1] == 'E') &&
+           (arg[2] == 'l' || arg[2] == 'L') &&
+           (arg[3] == 'p' || arg[3] == 'P') && arg[4] == '\0';
 }
 
 static char *default_game_dir(void) {
+#ifdef _WIN32
+    const char *home = getenv("APPDATA");
+    if (!home || !*home) home = ".";
+    size_t n = strlen(home) + strlen("/.minecraft") + 1;
+    char *dir = malloc(n);
+    if (dir) snprintf(dir, n, "%s/.minecraft", home);
+#else
     const char *home = getenv("HOME");
     if (!home || !*home) home = ".";
     size_t n = strlen(home) + strlen("/.minecraft") + 1;
     char *dir = malloc(n);
     if (dir) snprintf(dir, n, "%s/.minecraft", home);
+#endif
     return dir;
 }
 
@@ -213,10 +262,16 @@ static void interactive_menu(const char *initial_dir) {
                "  3. 安装版本\n"
                "  4. 启动游戏\n"
                "  5. 退出\n"
+               "  6. HELP 新手帮助\n"
                "游戏目录 [%s]\n"
                "请选择: ", game_dir);
         fflush(stdout);
         if (!fgets(line, sizeof(line), stdin)) break;
+        line[strcspn(line, "\r\n")] = '\0';
+        if (is_help_command(line)) {
+            beginner_help("mc-launcher");
+            continue;
+        }
         int choice = atoi(line);
         if (choice == 1) cmd_list(game_dir);
         else if (choice == 2) cmd_versions();
@@ -246,6 +301,7 @@ static void interactive_menu(const char *initial_dir) {
             snprintf(natives, sizeof(natives), "%s/natives/%s", game_dir, version);
             launch_minecraft_with_memory(game_dir, version, username, "java", natives, "2G");
         } else if (choice == 5) break;
+        else if (choice == 6) beginner_help("mc-launcher");
         else printf("无效选择\n");
     }
 }
@@ -263,9 +319,8 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    if (strcmp(argv[1], "help") == 0 || strcmp(argv[1], "--help") == 0 ||
-        strcmp(argv[1], "-h") == 0) {
-        usage(argv[0]);
+    if (is_help_command(argv[1])) {
+        beginner_help(argv[0]);
         free(owned_dir);
         return 0;
     }
