@@ -182,32 +182,52 @@ static int download_libraries(cJSON *version_json, const char *mc_dir) {
         cJSON *downloads = cJSON_GetObjectItemCaseSensitive(lib, "downloads");
         if (!downloads) continue;
         cJSON *artifact = cJSON_GetObjectItemCaseSensitive(downloads, "artifact");
-        if (!artifact) continue;
-
-        const char *url = json_get_string(artifact, "url");
-        const char *path = json_get_string(artifact, "path");
-        if (!url || !path) continue;
-
-        char dest[PATH_MAX];
-        snprintf(dest, sizeof(dest), "%s/%s", lib_dir, path);
-
-        /* 如果文件已存在则跳过（第一版不做 sha1 校验） */
-        if (access(dest, F_OK) == 0) continue;
-
-        /* 创建父目录 */
-        char tmp[PATH_MAX];
-        strcpy(tmp, dest);
-        for (char *p = tmp + 1; *p; p++) {
-            if (*p == '/') {
-                *p = '\0';
-                mkdir(tmp, 0755);
-                *p = '/';
+        if (artifact) {
+            const char *url = json_get_string(artifact, "url");
+            const char *path = json_get_string(artifact, "path");
+            if (url && path) {
+                char dest[PATH_MAX];
+                snprintf(dest, sizeof(dest), "%s/%s", lib_dir, path);
+                if (access(dest, F_OK) != 0) {
+                    char tmp[PATH_MAX];
+                    strcpy(tmp, dest);
+                    for (char *p = tmp + 1; *p; p++) {
+                        if (*p == '/') {
+                            *p = '\0';
+                            mkdir(tmp, 0755);
+                            *p = '/';
+                        }
+                    }
+                    printf("[lib] %s\n", path);
+                    if (download_to_file(url, dest) != 0)
+                        fprintf(stderr, "  !! 下载失败: %s\n", url);
+                }
             }
         }
 
-        printf("[lib] %s\n", path);
-        if (download_to_file(url, dest) != 0)
-            fprintf(stderr, "  !! 下载失败: %s\n", url);
+        cJSON *classifiers = cJSON_GetObjectItemCaseSensitive(downloads, "classifiers");
+        if (classifiers) {
+            char key[64];
+            snprintf(key, sizeof(key), "natives-%s", current_os_name());
+            cJSON *native_artifact = cJSON_GetObjectItemCaseSensitive(classifiers, key);
+            if (native_artifact) {
+                const char *url = json_get_string(native_artifact, "url");
+                const char *path = json_get_string(native_artifact, "path");
+                if (url && path) {
+                    char dest[PATH_MAX];
+                    snprintf(dest, sizeof(dest), "%s/%s", lib_dir, path);
+                    if (access(dest, F_OK) != 0) {
+                        char tmp[PATH_MAX];
+                        strcpy(tmp, dest);
+                        for (char *p = tmp + 1; *p; p++) {
+                            if (*p == '/') { *p = '\0'; mkdir(tmp, 0755); *p = '/'; }
+                        }
+                        printf("[native] %s\n", path);
+                        download_to_file(url, dest);
+                    }
+                }
+            }
+        }
     }
     return 0;
 }
@@ -232,10 +252,140 @@ static int download_client_jar(cJSON *version_json, const char *mc_dir,
     return download_to_file(url, dest);
 }
 
+static cJSON *read_json_file(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    fseek(fp, 0, SEEK_END);
+    long fsize = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    char *text = malloc((size_t)fsize + 1);
+    if (!text) { fclose(fp); return NULL; }
+    size_t got = fread(text, 1, (size_t)fsize, fp);
+    text[got] = '\0';
+    fclose(fp);
+    cJSON *json = cJSON_Parse(text);
+    free(text);
+    return json;
+}
+
+static cJSON *resolve_version(cJSON *root, const char *mc_dir);
+
+static cJSON *resolve_version(cJSON *root, const char *mc_dir) {
+    const char *parent_id = json_get_string(root, "inheritsFrom");
+    cJSON *result = cJSON_Duplicate(root, 1);
+    if (!parent_id) return result;
+
+    char parent_path[PATH_MAX];
+    snprintf(parent_path, sizeof(parent_path),
+             "%s/versions/%s/%s.json", mc_dir, parent_id, parent_id);
+    cJSON *parent = read_json_file(parent_path);
+    if (!parent) return result;
+    parent = resolve_version(parent, mc_dir);
+
+    cJSON *fields[] = { cJSON_GetObjectItemCaseSensitive(parent, "mainClass"),
+                        cJSON_GetObjectItemCaseSensitive(parent, "minecraftArguments"),
+                        cJSON_GetObjectItemCaseSensitive(parent, "assetIndex"),
+                        cJSON_GetObjectItemCaseSensitive(parent, "assets"),
+                        cJSON_GetObjectItemCaseSensitive(parent, "javaVersion"),
+                        cJSON_GetObjectItemCaseSensitive(parent, "downloads") };
+    const char *names[] = {"mainClass", "minecraftArguments", "assetIndex",
+                           "assets", "javaVersion", "downloads"};
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+        if (!fields[i]) continue;
+        cJSON *child = cJSON_GetObjectItemCaseSensitive(result, names[i]);
+        if (!child) cJSON_AddItemToObject(result, names[i],
+                                          cJSON_Duplicate(fields[i], 1));
+    }
+
+    cJSON *parent_libs = cJSON_GetObjectItemCaseSensitive(parent, "libraries");
+    cJSON *child_libs = cJSON_GetObjectItemCaseSensitive(result, "libraries");
+    if (cJSON_IsArray(parent_libs)) {
+        cJSON *libs = cJSON_CreateArray();
+        int pn = cJSON_GetArraySize(parent_libs);
+        for (int i = 0; i < pn; i++)
+            cJSON_AddItemToArray(libs, cJSON_Duplicate(cJSON_GetArrayItem(parent_libs, i), 1));
+        int cn = cJSON_IsArray(child_libs) ? cJSON_GetArraySize(child_libs) : 0;
+        for (int i = 0; i < cn; i++)
+            cJSON_AddItemToArray(libs, cJSON_Duplicate(cJSON_GetArrayItem(child_libs, i), 1));
+        cJSON_DeleteItemFromObject(result, "libraries");
+        cJSON_AddItemToObject(result, "libraries", libs);
+    }
+
+    cJSON *parent_args = cJSON_GetObjectItemCaseSensitive(parent, "arguments");
+    cJSON *child_args = cJSON_GetObjectItemCaseSensitive(result, "arguments");
+    if (cJSON_IsObject(parent_args) && cJSON_IsObject(child_args)) {
+        cJSON *parent_jvm = cJSON_GetObjectItemCaseSensitive(parent_args, "jvm");
+        cJSON *parent_game = cJSON_GetObjectItemCaseSensitive(parent_args, "game");
+        cJSON *child_jvm = cJSON_GetObjectItemCaseSensitive(child_args, "jvm");
+        cJSON *child_game = cJSON_GetObjectItemCaseSensitive(child_args, "game");
+        if (cJSON_IsArray(parent_jvm) && cJSON_IsArray(child_jvm)) {
+            cJSON_DeleteItemFromObject(child_args, "jvm");
+            cJSON *merged = cJSON_CreateArray();
+            int n = cJSON_GetArraySize(parent_jvm);
+            for (int i = 0; i < n; i++) cJSON_AddItemToArray(merged, cJSON_Duplicate(cJSON_GetArrayItem(parent_jvm, i), 1));
+            n = cJSON_GetArraySize(child_jvm);
+            for (int i = 0; i < n; i++) cJSON_AddItemToArray(merged, cJSON_Duplicate(cJSON_GetArrayItem(child_jvm, i), 1));
+            cJSON_AddItemToObject(child_args, "jvm", merged);
+        }
+        if (cJSON_IsArray(parent_game) && cJSON_IsArray(child_game)) {
+            cJSON_DeleteItemFromObject(child_args, "game");
+            cJSON *merged = cJSON_CreateArray();
+            int n = cJSON_GetArraySize(parent_game);
+            for (int i = 0; i < n; i++) cJSON_AddItemToArray(merged, cJSON_Duplicate(cJSON_GetArrayItem(parent_game, i), 1));
+            n = cJSON_GetArraySize(child_game);
+            for (int i = 0; i < n; i++) cJSON_AddItemToArray(merged, cJSON_Duplicate(cJSON_GetArrayItem(child_game, i), 1));
+            cJSON_AddItemToObject(child_args, "game", merged);
+        }
+    }
+    cJSON_Delete(parent);
+    return result;
+}
+
+static void download_assets(cJSON *version_json, const char *mc_dir) {
+    cJSON *asset_index = cJSON_GetObjectItemCaseSensitive(version_json, "assetIndex");
+    if (!cJSON_IsObject(asset_index)) return;
+    const char *url = json_get_string(asset_index, "url");
+    const char *id = json_get_string(asset_index, "id");
+    if (!url || !id) return;
+
+    char indexes[PATH_MAX], index_path[PATH_MAX];
+    char assets_dir[PATH_MAX];
+    snprintf(assets_dir, sizeof(assets_dir), "%s/assets", mc_dir);
+    mkdir(assets_dir, 0755);
+    snprintf(indexes, sizeof(indexes), "%s/assets/indexes", mc_dir);
+    mkdir(indexes, 0755);
+    snprintf(index_path, sizeof(index_path), "%s/%s.json", indexes, id);
+    if (access(index_path, F_OK) != 0)
+        if (download_to_file(url, index_path) != 0) return;
+
+    cJSON *index = read_json_file(index_path);
+    if (!index) return;
+    cJSON *objects = cJSON_GetObjectItemCaseSensitive(index, "objects");
+    cJSON *object = NULL;
+    cJSON_ArrayForEach(object, objects) {
+        cJSON *hash_item = cJSON_GetObjectItemCaseSensitive(object, "hash");
+        if (!cJSON_IsString(hash_item)) continue;
+        const char *hash = hash_item->valuestring;
+        if (strlen(hash) < 3) continue;
+        char dir[PATH_MAX], dest[PATH_MAX];
+        snprintf(dir, sizeof(dir), "%s/assets/objects/%c%c", mc_dir,
+                 hash[0], hash[1]);
+        mkdir(dir, 0755);
+        snprintf(dest, sizeof(dest), "%s/%s", dir, hash);
+        if (access(dest, F_OK) == 0) continue;
+        char asset_url[512];
+        snprintf(asset_url, sizeof(asset_url),
+                 "https://resources.download.minecraft.net/%c%c/%s",
+                 hash[0], hash[1], hash);
+        download_to_file(asset_url, dest);
+    }
+    cJSON_Delete(index);
+}
+
 /* ---------- 主入口 ---------- */
-int launch_minecraft(const char *mc_dir, const char *version,
-                     const char *username, const char *java_path,
-                     const char *natives_dir) {
+int launch_minecraft_with_memory(const char *mc_dir, const char *version,
+                                 const char *username, const char *java_path,
+                                 const char *natives_dir, const char *max_memory) {
     const char *os = current_os_name();
 
     /* 1. 读取版本 JSON */
@@ -243,21 +393,14 @@ int launch_minecraft(const char *mc_dir, const char *version,
     snprintf(version_json_path, sizeof(version_json_path),
              "%s/versions/%s/%s.json", mc_dir, version, version);
 
-    FILE *fp = fopen(version_json_path, "rb");
-    if (!fp) {
+    cJSON *version_json = read_json_file(version_json_path);
+    if (!version_json) {
         fprintf(stderr, "找不到版本 JSON: %s\n", version_json_path);
         return 1;
     }
-    fseek(fp, 0, SEEK_END);
-    long fsize = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    char *json_text = malloc((size_t)fsize + 1);
-    fread(json_text, 1, (size_t)fsize, fp);
-    json_text[fsize] = '\0';
-    fclose(fp);
-
-    cJSON *version_json = cJSON_Parse(json_text);
-    free(json_text);
+    cJSON *resolved = resolve_version(version_json, mc_dir);
+    cJSON_Delete(version_json);
+    version_json = resolved;
     if (!version_json) {
         fprintf(stderr, "版本 JSON 解析失败\n");
         return 1;
@@ -268,6 +411,8 @@ int launch_minecraft(const char *mc_dir, const char *version,
     download_libraries(version_json, mc_dir);
     printf("== 下载客户端 jar ==\n");
     download_client_jar(version_json, mc_dir, version);
+    printf("== 下载资源文件 ==\n");
+    download_assets(version_json, mc_dir);
 
     /* 3. 解压 natives */
     printf("== 提取 natives ==\n");
@@ -314,7 +459,10 @@ int launch_minecraft(const char *mc_dir, const char *version,
     snprintf(assets_dir, sizeof(assets_dir), "%s/assets", mc_dir);
 
     /* 基础 JVM 参数 */
-    sv_push(&jvm_args, "-Xmx2G");
+    char memory_arg[64];
+    snprintf(memory_arg, sizeof(memory_arg), "-Xmx%s",
+             max_memory && *max_memory ? max_memory : "2G");
+    sv_push(&jvm_args, memory_arg);
 
     /* 直接收集 JSON 中的 jvm 参数 */
     cJSON *arguments = cJSON_GetObjectItemCaseSensitive(version_json, "arguments");
@@ -398,5 +546,12 @@ int launch_minecraft(const char *mc_dir, const char *version,
     cJSON_Delete(version_json);
 
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+int launch_minecraft(const char *mc_dir, const char *version,
+                     const char *username, const char *java_path,
+                     const char *natives_dir) {
+    return launch_minecraft_with_memory(mc_dir, version, username,
+                                        java_path, natives_dir, "2G");
 }
 
