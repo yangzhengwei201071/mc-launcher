@@ -7,6 +7,8 @@ int main(void) {
     char joined[64];
 
     assert(is_safe_relative_path("com/mojang/library.jar"));
+    assert(is_safe_path_component("1.20.4"));
+    assert(!is_safe_path_component("versions/1.20.4"));
     assert(!is_safe_relative_path("../outside"));
     assert(!is_safe_relative_path("com/../../outside"));
     assert(!is_safe_relative_path("/absolute/path"));
@@ -16,6 +18,7 @@ int main(void) {
     assert(!is_safe_relative_path("com/"));
     assert(!is_safe_relative_path("."));
     assert(!is_safe_relative_path(".."));
+    assert(!is_safe_path_component("../outside"));
 
     assert(path_join_relative(joined, sizeof(joined), "/game/libraries",
                               "com/mojang/library.jar") == 0);

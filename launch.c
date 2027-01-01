@@ -10,7 +10,14 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
+#include <direct.h>
+#include <io.h>
 #include <process.h>
+#define access _access
+#define mkdir(path, mode) _mkdir(path)
+#ifndef F_OK
+#define F_OK 0
+#endif
 #else
 #include <spawn.h>
 #include <sys/wait.h>
@@ -306,7 +313,7 @@ static cJSON *resolve_version(cJSON *root, const char *mc_dir) {
     const char *parent_id = json_get_string(root, "inheritsFrom");
     cJSON *result = cJSON_Duplicate(root, 1);
     if (!parent_id) return result;
-    if (!is_safe_relative_path(parent_id) || strchr(parent_id, '/')) return result;
+    if (!is_safe_path_component(parent_id)) return result;
 
     char parent_path[PATH_MAX];
     snprintf(parent_path, sizeof(parent_path),
@@ -379,7 +386,7 @@ static void download_assets(cJSON *version_json, const char *mc_dir) {
     if (!cJSON_IsObject(asset_index)) return;
     const char *url = json_get_string(asset_index, "url");
     const char *id = json_get_string(asset_index, "id");
-    if (!url || !id || !is_safe_relative_path(id) || strchr(id, '/')) return;
+    if (!url || !id || !is_safe_path_component(id)) return;
 
     char indexes[PATH_MAX], index_path[PATH_MAX];
     char assets_dir[PATH_MAX];
@@ -429,6 +436,11 @@ static void download_assets(cJSON *version_json, const char *mc_dir) {
 int launch_minecraft_with_memory(const char *mc_dir, const char *version,
                                  const char *username, const char *java_path,
                                  const char *natives_dir, const char *max_memory) {
+    if (!is_safe_path_component(version)) {
+        fprintf(stderr, "版本标识不安全: %s\n", version);
+        return 1;
+    }
+
     const char *os = current_os_name();
 
     /* 1. 读取版本 JSON */

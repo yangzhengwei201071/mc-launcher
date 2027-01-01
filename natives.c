@@ -1,5 +1,6 @@
 /* natives.c */
 #include "natives.h"
+#include "path_utils.h"
 #include <zip.h>
 #include <stdio.h>
 #include <string.h>
@@ -27,14 +28,15 @@ int extract_natives(const char *jar_path, const char *dest_dir) {
     zip_int64_t num = zip_get_num_entries(za, 0);
     for (zip_uint64_t i = 0; i < (zip_uint64_t)num; i++) {
         const char *name = zip_get_name(za, i, 0);
-        if (!name || !is_native(name)) continue;
+        if (!name || !is_safe_relative_path(name) || !is_native(name)) continue;
 
         /* 只取文件名部分，忽略 jar 内路径 */
         const char *base = strrchr(name, '/');
         base = base ? base + 1 : name;
 
         char out_path[1024];
-        snprintf(out_path, sizeof(out_path), "%s/%s", dest_dir, base);
+        if (path_join_relative(out_path, sizeof(out_path), dest_dir, base) != 0)
+            continue;
 
         zip_file_t *zf = zip_fopen_index(za, i, 0);
         if (!zf) continue;

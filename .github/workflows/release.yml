@@ -1,0 +1,90 @@
+name: Release packages
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+          - os: macos-14
+            platform: macos
+          - os: windows-latest
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential libcurl4-openssl-dev libcjson-dev libzip-dev
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install curl cjson libzip
+
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-cjson
+            mingw-w64-ucrt-x86_64-libzip
+            zip
+
+      - name: Test and build (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: make test && make
+
+      - name: Test and build (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: make test && make
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: bash ./scripts/package-posix.sh "${{ matrix.platform }}"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: bash ./scripts/package-posix.sh "macos-$(uname -m)"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash ./scripts/package-windows.sh "${{ matrix.platform }}"
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.platform }}
+          path: dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag
