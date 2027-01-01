@@ -1,6 +1,6 @@
-# MC Launcher
+# MC Launcher | 轻量开源 Minecraft 启动器
 
-轻量、开源的 Minecraft 命令行启动器：用简洁命令安装版本、管理游戏目录并启动游戏。面向玩家易上手，也欢迎 C 开发者一起改进。
+用简洁命令安装版本、管理游戏目录并启动 Minecraft。面向玩家易上手，也欢迎 C 开发者一起改进。
 
 Linux、macOS 与 Windows (MinGW-w64/MSYS2) 均提供构建支持。项目以 C 编写，使用 Mojang 官方版本清单与下载源。
 
@@ -41,15 +41,19 @@ brew install curl cjson libzip
 make
 ```
 
-Windows：安装 MSYS2，打开 **MINGW64** 终端后运行：
+Windows：安装 MSYS2，打开 **UCRT64** 终端后运行：
 
 ```bash
-pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-make \
-  mingw-w64-x86_64-curl mingw-w64-x86_64-cjson mingw-w64-x86_64-libzip
+pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-make \
+  mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-cjson mingw-w64-ucrt-x86_64-libzip
 make
 ```
 
 运行 `make test` 可执行路径校验测试；`make clean` 清除本地构建产物。
+
+## 下载发行包
+
+推送 `v*` 格式的版本标签后，GitHub Actions 会构建并发布 Linux `.tar.gz`、Windows 便携 `.zip`（包含启动器 `.exe` 与运行库 DLL）以及 macOS `.dmg`。macOS DMG 按构建机器架构命名（`arm64` 或 `x86_64`）。Linux 需要安装系统版 curl、cJSON 与 libzip 运行库；macOS 需要先通过 Homebrew 安装上述依赖，DMG 内含安装命令与说明。Windows 与 macOS 包目前未做代码签名。
 
 ## 使用指南
 

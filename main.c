@@ -1,5 +1,6 @@
 #include "launch.h"
 #include "download.h"
+#include "path_utils.h"
 #include <cjson/cJSON.h>
 #include <dirent.h>
 #include <errno.h>
@@ -10,6 +11,7 @@
 #include <string.h>
 #ifdef _WIN32
 #include <direct.h>
+#include <sys/stat.h>
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
@@ -23,7 +25,7 @@
 
 static void usage(const char *prog) {
     fprintf(stdout,
-        "MC Launcher — 轻量、开源的 Minecraft 命令行启动器\n"
+        "MC Launcher | 轻量开源 Minecraft 启动器\n"
         "用法:\n"
         "  %s                         交互式终端菜单\n"
         "  %s help                    查看新手帮助\n"
@@ -188,6 +190,11 @@ static int cmd_versions(void) {
 }
 
 static int cmd_install(const char *game_dir, const char *version) {
+    if (!is_safe_path_component(version)) {
+        fprintf(stderr, "版本标识不安全: %s\n", version);
+        return 1;
+    }
+
     cJSON *manifest = download_manifest();
     if (!manifest) return 1;
     cJSON *versions = cJSON_GetObjectItemCaseSensitive(manifest, "versions");
@@ -256,7 +263,7 @@ static void interactive_menu(const char *initial_dir) {
     snprintf(game_dir, sizeof(game_dir), "%s", initial_dir);
     char line[512];
     for (;;) {
-        printf("\nMinecraft Launcher\n"
+        printf("\nMC Launcher | 轻量开源启动器\n"
                "  1. 列出已安装版本\n"
                "  2. 查看远程版本\n"
                "  3. 安装版本\n"
@@ -375,7 +382,8 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "info") == 0) {
         if (argc > 2) game_dir = argv[2];
-        printf("MC Launcher\n游戏目录: %s\n启动器类型: CLI / terminal\n",
+        printf("MC Launcher | 轻量开源 Minecraft 启动器\n"
+               "游戏目录: %s\n启动器类型: CLI / terminal\n",
                game_dir);
         free(owned_dir);
         return 0;

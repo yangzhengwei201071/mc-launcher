@@ -23,6 +23,10 @@ int is_safe_relative_path(const char *path) {
     return 1;
 }
 
+int is_safe_path_component(const char *path) {
+    return is_safe_relative_path(path) && strchr(path, '/') == NULL;
+}
+
 int path_join_relative(char *out, size_t out_size,
                        const char *base, const char *relative) {
     if (!out || !out_size || !base || !is_safe_relative_path(relative))
